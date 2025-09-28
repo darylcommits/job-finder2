@@ -49,13 +49,19 @@ export function AuthProvider({ children }) {
         
         if (session?.user) {
           setUser(session.user)
-          // Fetch profile but don't block initialization if it fails
-          fetchProfile(session.user.id).finally(() => {
+          // Fetch profile with enhanced error handling
+          try {
+            await fetchProfile(session.user.id)
+          } catch (profileError) {
+            console.error('Profile fetch failed during initialization:', profileError)
+            // Don't block the UI, but show a warning
+            toast.error('Failed to load user profile. Some features may be limited.')
+          } finally {
             if (mounted) {
               setLoading(false)
               setInitializing(false)
             }
-          })
+          }
         } else {
           setLoading(false)
           setInitializing(false)
@@ -112,28 +118,21 @@ export function AuthProvider({ children }) {
       const controller = new AbortController()
       const timeoutId = setTimeout(() => controller.abort(), 8000) // 8 second timeout
 
-      // Create a basic fallback profile immediately
+      // Create a basic fallback profile immediately - only for new users
       const fallbackProfile = {
         id: userId,
         email: user?.email || '',
-        role: user?.user_metadata?.role || USER_ROLES.JOB_SEEKER,
+        role: user?.user_metadata?.role || USER_ROLES.JOB_SEEKER, // Use metadata role if available
         full_name: user?.user_metadata?.full_name || '',
         profile_completion: 20,
         is_verified: user?.email_confirmed_at ? true : false
       }
 
       try {
-        // Try to fetch the actual profile
+        // Try to fetch the actual profile with a more focused query
         const { data: profileData, error: profileError } = await supabase
           .from(TABLES.PROFILES)
-          .select(`
-            *,
-            job_seeker_profiles (*),
-            employer_profiles (*),
-            institution_partners (*),
-            user_settings (*),
-            subscriptions (*)
-          `)
+          .select('id, role, full_name, email, is_verified, is_active, profile_completion, created_at, updated_at')
           .eq('id', userId)
           .abortSignal(controller.signal)
           .maybeSingle()
@@ -149,14 +148,20 @@ export function AuthProvider({ children }) {
             return fetchBasicProfile(userId, retryCount + 1)
           }
           
-          // Use fallback profile
+          // For existing users, try to get role from a simpler query
+          if (retryCount < 2) {
+            console.log('⏳ Trying simple role fetch...')
+            return fetchUserRole(userId, retryCount + 1)
+          }
+          
+          // Use fallback profile only as last resort
           console.log('Using fallback profile due to error')
           setProfile(fallbackProfile)
           return
         }
 
         if (profileData) {
-          console.log('✅ Profile loaded successfully')
+          console.log('✅ Profile loaded successfully, role:', profileData.role)
           setProfile(profileData)
         } else {
           // No profile found, try basic fetch or use fallback
@@ -164,8 +169,15 @@ export function AuthProvider({ children }) {
             console.log('No profile found, trying basic fetch...')
             return fetchBasicProfile(userId, retryCount + 1)
           } else {
-            console.log('Using fallback profile - no profile found')
-            setProfile(fallbackProfile)
+            console.log('No profile found in database, checking if this is a new user...')
+            // Check if this is a new user by looking at user metadata
+            if (user?.user_metadata?.role) {
+              console.log('Using role from user metadata:', user.user_metadata.role)
+              setProfile(fallbackProfile)
+            } else {
+              console.log('No role in metadata, defaulting to job_seeker')
+              setProfile(fallbackProfile)
+            }
           }
         }
 
@@ -188,7 +200,7 @@ export function AuthProvider({ children }) {
       const fallbackProfile = {
         id: userId,
         email: user?.email || '',
-        role: user?.user_metadata?.role || USER_ROLES.JOB_SEEKER,
+        role: user?.user_metadata?.role || USER_ROLES.JOB_SEEKER, // Use metadata role if available
         full_name: user?.user_metadata?.full_name || '',
         profile_completion: 10,
         is_verified: false
@@ -200,6 +212,62 @@ export function AuthProvider({ children }) {
       if (retryCount >= 2) {
         toast.error('Failed to load complete profile. Some features may be limited.')
       }
+    }
+  }
+
+  // Simple role fetch for existing users
+  const fetchUserRole = async (userId, retryCount = 0) => {
+    try {
+      console.log('🔍 Fetching user role for user:', userId)
+      
+      const controller = new AbortController()
+      const timeoutId = setTimeout(() => controller.abort(), 5000)
+
+      // Try to get just the role and basic info
+      const { data: roleData, error: roleError } = await supabase
+        .from(TABLES.PROFILES)
+        .select('id, role, full_name, email, is_verified, is_active')
+        .eq('id', userId)
+        .abortSignal(controller.signal)
+        .maybeSingle()
+
+      clearTimeout(timeoutId)
+
+      if (roleError) {
+        console.warn('Role fetch error:', roleError)
+        throw roleError
+      }
+
+      if (roleData) {
+        console.log('✅ User role loaded:', roleData.role)
+        setProfile(roleData)
+      } else {
+        // Still no profile found, this might be a new user
+        console.log('No profile found, using fallback')
+        const fallbackProfile = {
+          id: userId,
+          email: user?.email || '',
+          role: user?.user_metadata?.role || USER_ROLES.JOB_SEEKER,
+          full_name: user?.user_metadata?.full_name || '',
+          profile_completion: 10,
+          is_verified: false
+        }
+        setProfile(fallbackProfile)
+      }
+
+    } catch (error) {
+      console.error('Role fetch failed:', error)
+      
+      // Final fallback
+      const fallbackProfile = {
+        id: userId,
+        email: user?.email || '',
+        role: user?.user_metadata?.role || USER_ROLES.JOB_SEEKER,
+        full_name: user?.user_metadata?.full_name || '',
+        profile_completion: 5,
+        is_verified: false
+      }
+      setProfile(fallbackProfile)
     }
   }
 
@@ -229,11 +297,10 @@ export function AuthProvider({ children }) {
         console.log('✅ Basic profile loaded')
         setProfile(basicProfile)
       } else {
-        // Still no profile, create fallback
         const fallbackProfile = {
           id: userId,
           email: user?.email || '',
-          role: user?.user_metadata?.role || USER_ROLES.JOB_SEEKER,
+          role: user?.user_metadata?.role || USER_ROLES.JOB_SEEKER, // Use metadata role if available
           full_name: user?.user_metadata?.full_name || '',
           profile_completion: 10,
           is_verified: false
@@ -248,7 +315,7 @@ export function AuthProvider({ children }) {
       const fallbackProfile = {
         id: userId,
         email: user?.email || '',
-        role: user?.user_metadata?.role || USER_ROLES.JOB_SEEKER,
+        role: user?.user_metadata?.role || USER_ROLES.JOB_SEEKER, // Use metadata role if available
         full_name: user?.user_metadata?.full_name || '',
         profile_completion: 5,
         is_verified: false
@@ -454,6 +521,35 @@ export function AuthProvider({ children }) {
     }
   }
 
+  // Force role refresh for existing users
+  const forceRoleRefresh = async () => {
+    if (!user?.id) return
+
+    try {
+      console.log('🔄 Force refreshing role for user:', user.id)
+      
+      // Try a direct role query
+      const { data: roleData, error: roleError } = await supabase
+        .from(TABLES.PROFILES)
+        .select('id, role, full_name, email, is_verified, is_active')
+        .eq('id', user.id)
+        .single()
+
+      if (roleError) {
+        console.error('Force role refresh error:', roleError)
+        return
+      }
+
+      if (roleData) {
+        console.log('✅ Role refreshed successfully:', roleData.role)
+        setProfile(roleData)
+        toast.success('Profile refreshed successfully')
+      }
+    } catch (error) {
+      console.error('Force role refresh failed:', error)
+    }
+  }
+
   const value = {
     user,
     profile,
@@ -466,6 +562,7 @@ export function AuthProvider({ children }) {
     updatePassword,
     updateProfile,
     refreshProfile,
+    forceRoleRefresh,
     hasRole,
     hasAnyRole,
     isProfileComplete
