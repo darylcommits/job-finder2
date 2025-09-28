@@ -285,7 +285,7 @@ export default function Landing() {
               Why Choose JobFinder?
             </h2>
             <p className="text-xl text-gray-600 max-w-3xl mx-auto">
-              Our innovative platform combines the simplicity of modern dating apps 
+              Our innovative platform combines the simplicity of modern job matching app 
               with the power of AI-driven job matching to revolutionize your career search.
             </p>
           </motion.div>
